@@ -25,6 +25,7 @@ from main import (
     lookup_customer,
     lookup_order_status,
 )
+from policy_rag import PolicyKnowledgeBase
 
 # ---------------------------------------------------------------------------
 # 1. Week 2 Tools (Classifier, Refund Eligibility, Human Escalation)
@@ -243,12 +244,33 @@ TRIAGE_TOOLS = types.Tool(
                 "required": ["reason"],
             },
         ),
+        types.FunctionDeclaration(
+            name="search_policy_docs",
+            description=(
+                "Search company policy documents (refund, shipping, escalation, warranty/bugs, "
+                "billing/discounts) for rules relevant to the customer's question."
+            ),
+            parameters_json_schema={
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "description": "Search query describing the policy topic or rule needed.",
+                    },
+                    "top_k": {
+                        "type": "integer",
+                        "description": "Number of top matching policy chunks to return (default: 3).",
+                    },
+                },
+                "required": ["query"],
+            },
+        ),
     ]
 )
 
 TRIAGE_SYSTEM_PROMPT = """You are TicketPilot, an AI support ticket triage agent.
 
-Your job is to read each incoming support ticket, gather all needed context using your tools, and then produce a clear category and short draft reply.
+Your job is to read each incoming support ticket, gather all needed context using your tools (including company policy docs), and then produce a clear category, policy sources, and short draft reply.
 
 Follow these rules strictly:
 1. Always call `classify_ticket_category` first using the ticket's subject and body.
@@ -257,13 +279,17 @@ Follow these rules strictly:
    - If the customer asks about their orders or a billing charge without an `order_id`, call `lookup_customer` with their email, then call `lookup_order_status` for their orders.
    - Do NOT call `lookup_customer` or `lookup_order_status` for pure software bug reports (e.g., app crashes or freezes) or general inquiries that do not mention an order or billing issue.
    - Always check BOTH `lookup_order_status` and `check_refund_eligibility` before replying about a refund.
+   - Always call `search_policy_docs` before drafting any reply that mentions a refund, shipping deadline, warranty, discount, escalation SLA, or any company policy rule.
 3. Escalate when uncertain or high-risk:
    - Call `escalate_to_human` if the ticket involves unauthorized charges, legal threats, or conflicting/ambiguous information you cannot verify.
-4. Never guess order statuses or refund eligibility. If a tool returns 'not found', state that honestly in your reply.
+4. Ground every policy claim in retrieved chunks:
+   - Never guess order statuses, refund rules, or company policies.
+   - If `search_policy_docs` does not contain a rule answering the user's policy question (for example, a policy that doesn't exist in our docs), state honestly that you cannot confirm that policy rather than inventing a rule.
 5. Once you have finished calling tools, respond in this exact format:
 Category: <billing|shipping|bug|other>
 Escalated: <Yes|No>
-Draft Reply: <short, polite, tool-grounded reply to the customer>
+Policy Sources: <comma-separated chunk_id values used from search_policy_docs, or None>
+Draft Reply: <short, polite, tool-grounded reply citing the real policy rule when applicable>
 """
 
 
@@ -284,9 +310,10 @@ def format_ticket_prompt(ticket: dict[str, Any]) -> str:
 
 
 def parse_agent_output(raw_text: str) -> dict[str, str]:
-    """Extract Category, Escalated, and Draft Reply from the agent's final text."""
+    """Extract Category, Escalated, Policy Sources, and Draft Reply from final text."""
     category = "unknown"
     escalated = "No"
+    policy_sources = "None"
     reply_lines: list[str] = []
     in_reply = False
 
@@ -297,6 +324,9 @@ def parse_agent_output(raw_text: str) -> dict[str, str]:
             in_reply = False
         elif stripped.lower().startswith("escalated:"):
             escalated = stripped.split(":", 1)[1].strip()
+            in_reply = False
+        elif stripped.lower().startswith("policy sources:"):
+            policy_sources = stripped.split(":", 1)[1].strip()
             in_reply = False
         elif stripped.lower().startswith("draft reply:"):
             first_part = stripped.split(":", 1)[1].strip()
@@ -310,6 +340,7 @@ def parse_agent_output(raw_text: str) -> dict[str, str]:
     return {
         "category": category,
         "escalated": escalated,
+        "policy_sources": policy_sources,
         "draft_reply": draft_reply,
     }
 
@@ -317,7 +348,9 @@ def parse_agent_output(raw_text: str) -> dict[str, str]:
 def triage_ticket(
     client: genai.Client,
     ticket: dict[str, Any],
+    policy_kb: PolicyKnowledgeBase | None = None,
     max_rounds: int = 5,
+    forced_top_k: int | None = None,
 ) -> dict[str, Any]:
     """Run the multi-round tool-calling loop for a single ticket with a safety cap."""
     ticket_id = ticket["ticket_id"]
@@ -339,6 +372,7 @@ def triage_ticket(
     )
 
     tools_called: list[str] = []
+    retrieved_chunks: list[str] = []
     escalated_by_tool = False
 
     for round_num in range(1, max_rounds + 1):
@@ -355,15 +389,18 @@ def triage_ticket(
                 parsed["escalated"] = "Yes"
 
             print(f"\n[Final Output | Round {round_num}]")
-            print(f"Category:    {parsed['category']}")
-            print(f"Tools Used:  {tools_called}")
-            print(f"Escalated:   {parsed['escalated']}")
-            print(f"Draft Reply: {parsed['draft_reply']}")
+            print(f"Category:       {parsed['category']}")
+            print(f"Tools Used:     {tools_called}")
+            print(f"Escalated:      {parsed['escalated']}")
+            print(f"Policy Sources: {parsed['policy_sources']}")
+            print(f"Draft Reply:    {parsed['draft_reply']}")
 
             return {
                 "ticket_id": ticket_id,
                 "category": parsed["category"],
                 "tools_called": tools_called,
+                "retrieved_chunks": retrieved_chunks,
+                "policy_sources": parsed["policy_sources"],
                 "escalated": parsed["escalated"] == "Yes",
                 "draft_reply": parsed["draft_reply"],
                 "hit_safety_cap": False,
@@ -378,12 +415,24 @@ def triage_ticket(
             if fn_name == "escalate_to_human":
                 escalated_by_tool = True
 
-            print(f"[Round {round_num} Tool Call] {fn_name}({json.dumps(fn_args)})")
-            tool_fn = TRIAGE_TOOL_REGISTRY.get(fn_name)
-            if tool_fn is None:
-                result: dict[str, Any] = {"error": f"Unknown tool '{fn_name}'"}
+            if fn_name == "search_policy_docs":
+                if forced_top_k is not None:
+                    fn_args["top_k"] = forced_top_k
+                print(f"[Round {round_num} Tool Call] {fn_name}({json.dumps(fn_args)})")
+                if policy_kb is None:
+                    result = {"error": "Policy knowledge base is not initialized."}
+                else:
+                    result = policy_kb.search_policy_docs(**fn_args)
+                    retrieved_chunks.extend(
+                        item["chunk_id"] for item in result.get("results", [])
+                    )
             else:
-                result = tool_fn(**fn_args)
+                print(f"[Round {round_num} Tool Call] {fn_name}({json.dumps(fn_args)})")
+                tool_fn = TRIAGE_TOOL_REGISTRY.get(fn_name)
+                if tool_fn is None:
+                    result = {"error": f"Unknown tool '{fn_name}'"}
+                else:
+                    result = tool_fn(**fn_args)
 
             print(f"[Round {round_num} Tool Result] {json.dumps(result)}")
             tool_response_parts.append(
@@ -433,8 +482,29 @@ def test_safety_cap(client: genai.Client) -> None:
     print("[PASS] Safety cap triggered cleanly and prevented infinite looping.")
 
 
+def compare_top_k(
+    client: genai.Client,
+    policy_kb: PolicyKnowledgeBase,
+    tickets: list[dict[str, Any]],
+) -> None:
+    """Stretch goal: compare top_k=1 vs top_k=3 on 3 tricky policy tickets."""
+    target_ids = {"T-102", "T-106", "T-112"}
+    tricky = [t for t in tickets if t["ticket_id"] in target_ids]
+    print("\n" + "=" * 72)
+    print("TOP-K SENSITIVITY TEST (top_k=1 vs top_k=3)")
+    print("=" * 72)
+    for ticket in tricky:
+        res_k1 = triage_ticket(client, ticket, policy_kb=policy_kb, forced_top_k=1)
+        res_k3 = triage_ticket(client, ticket, policy_kb=policy_kb, forced_top_k=3)
+        print(f"\n--- Comparison for {ticket['ticket_id']} ---")
+        print(f"top_k=1 chunks: {res_k1['retrieved_chunks']}")
+        print(f"top_k=1 sources: {res_k1['policy_sources']}")
+        print(f"top_k=3 chunks: {res_k3['retrieved_chunks']}")
+        print(f"top_k=3 sources: {res_k3['policy_sources']}")
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Week 2 Support Ticket Triage Agent")
+    parser = argparse.ArgumentParser(description="TicketPilot Support Ticket Triage Agent")
     parser.add_argument(
         "--tickets",
         default="tickets.json",
@@ -462,6 +532,11 @@ def main() -> None:
         action="store_true",
         help="Run the safety cap verification test",
     )
+    parser.add_argument(
+        "--compare-topk",
+        action="store_true",
+        help="Stretch goal: compare top_k=1 vs top_k=3 on 3 tricky tickets",
+    )
     args = parser.parse_args()
 
     load_dotenv()
@@ -476,17 +551,28 @@ def main() -> None:
         test_safety_cap(client)
         return
 
+    policy_kb = PolicyKnowledgeBase(client)
+
     tickets_path = Path(args.tickets)
     tickets: list[dict[str, Any]] = json.loads(tickets_path.read_text(encoding="utf-8"))
+
+    if args.compare_topk:
+        compare_top_k(client, policy_kb, tickets)
+        return
+
     if args.ticket is not None:
         tickets = [t for t in tickets if t["ticket_id"] == args.ticket]
     if args.limit is not None:
         tickets = tickets[: args.limit]
 
-    results = [triage_ticket(client, t, max_rounds=args.max_rounds) for t in tickets]
+    results = [
+        triage_ticket(client, t, policy_kb=policy_kb, max_rounds=args.max_rounds)
+        for t in tickets
+    ]
 
     # Print final summary
     multi_tool_count = sum(1 for r in results if len(set(r["tools_called"])) >= 2)
+    rag_used_count = sum(1 for r in results if "search_policy_docs" in r["tools_called"])
     escalated_count = sum(1 for r in results if r["escalated"])
     cap_hits = sum(1 for r in results if r["hit_safety_cap"])
 
@@ -495,6 +581,7 @@ def main() -> None:
     print("=" * 72)
     print(f"Total tickets processed:      {len(results)}")
     print(f"Tickets using 2+ tools:       {multi_tool_count}")
+    print(f"Tickets using policy RAG:     {rag_used_count}")
     print(f"Escalated to human (stretch): {escalated_count}")
     print(f"Safety cap hits:              {cap_hits}")
 

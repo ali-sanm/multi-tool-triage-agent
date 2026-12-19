@@ -1,0 +1,9 @@
+ESCALATION POLICY
+
+1. Immediate Tier-2 Escalation: Tickets must be escalated to Tier-2 Human Support immediately if they involve:
+   - Unauthorized account activity or unrecognized charges
+   - Legal threats, lawyer notices, or regulatory complaints
+   - Chargeback disputes
+   - Duplicate charges exceeding $100
+2. Response SLA: Escalated Tier-2 tickets receive a human specialist response within 4 business hours.
+3. Unknown Accounts: If an escalated ticket's email is not found in our customer database, ask the customer to share transaction references or the last 4 digits of the card when the specialist reaches out.

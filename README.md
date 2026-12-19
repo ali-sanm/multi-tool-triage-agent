@@ -86,7 +86,7 @@ Week 2 expands the single-call demo into a multi-round **TicketPilot** triage ag
 During review of the 12-ticket run, ticket `T-109` (*"App freezes when exporting CSV"*) initially triggered unnecessary `lookup_customer` and `lookup_order_status` calls. Updating `TRIAGE_SYSTEM_PROMPT` to skip order/customer lookups on pure software bug reports reduced `T-109` from 5 rounds to 2 rounds with only `classify_ticket_category`.
 
 ### How to Run Week 2
-Run over all 12 tickets in `tickets.json`:
+Run over all tickets in `tickets.json`:
 ```powershell
 .\.venv\Scripts\python.exe triage_agent.py
 ```
@@ -95,4 +95,35 @@ Run a single ticket or verify the safety cap:
 ```powershell
 .\.venv\Scripts\python.exe triage_agent.py --ticket T-109
 .\.venv\Scripts\python.exe triage_agent.py --test-cap
+```
+
+---
+
+## Week 3: Policy Knowledge Base & RAG (`policy_rag.py`)
+
+Week 3 adds Retrieval-Augmented Generation (RAG) as a callable tool (`search_policy_docs`) so every policy-related reply is grounded in real company rules and cites the exact policy chunks used.
+
+### Policy Knowledge Base (`policies/`)
+5 internal policy documents (`.txt`):
+- `policies/refund_policy.txt` — 30-day return window, 15% restocking fee without original packaging, 5–7 business day refund timeline, cancelled-order rules.
+- `policies/shipping_policy.txt` — Processing times, standard/express carriers, $75 free shipping threshold, lost package trace rules.
+- `policies/escalation_policy.txt` — Tier-2 escalation triggers (unauthorized charges, legal threats, chargebacks, duplicate charges > $100) and 4-hour SLA.
+- `policies/warranty_and_bugs_policy.txt` — 1-year hardware warranty and engineering bug triage SLA (24–48 hours).
+- `policies/billing_and_discounts_policy.txt` — Duplicate charge refunds, PDF invoices, no student discounts, 10% bulk discount (10+ units).
+
+### Chunking, Caching & Retrieval
+1. `chunk_text()` splits each `.txt` file into overlapping word chunks (`max_words=90`, `overlap_words=15`).
+2. `PolicyKnowledgeBase` embeds chunks with Gemini `gemini-embedding-001` and caches vectors in `policy_embeddings_cache.json` keyed by each chunk's SHA-256 hash—so re-runs reuse the cache without re-embedding.
+3. `search_policy_docs(query: str, top_k: int = 3)` embeds the query, ranks chunks by cosine similarity, and returns the top `top_k` chunks with `chunk_id`, `source_file`, `score`, and `text`.
+4. Every final triage output now includes `Policy Sources:` listing the exact `chunk_id`s used (or `None` when no policy applies or a requested policy does not exist in the docs).
+
+### How to Run Week 3
+Run the full triage agent with RAG enabled:
+```powershell
+.\.venv\Scripts\python.exe triage_agent.py
+```
+
+Run the `top_k=1` vs `top_k=3` sensitivity test (Stretch Goal):
+```powershell
+.\.venv\Scripts\python.exe triage_agent.py --compare-topk
 ```

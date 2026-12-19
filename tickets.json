@@ -82,5 +82,12 @@
     "body": "I never authorized this account or any charge! Either refund everything immediately or my lawyer will contact you. Also my order maybe A123 or something else, I don't even know.",
     "customer_email": "angry.user@example.com",
     "order_id": null
+  },
+  {
+    "ticket_id": "T-113",
+    "subject": "Price-match guarantee and crypto payment?",
+    "body": "Hi, I found the 27-inch 4K Monitor cheaper on another site. Do you have a price-match guarantee policy, and can I pay using Bitcoin/cryptocurrency?",
+    "customer_email": "new.buyer@example.com",
+    "order_id": null
   }
 ]

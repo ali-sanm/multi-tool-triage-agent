@@ -8,3 +8,6 @@ __pycache__/
 *.py[cod]
 *$py.class
 .pytest_cache/
+
+# Local RAG embedding cache
+policy_embeddings_cache.json

@@ -1,0 +1,6 @@
+WARRANTY AND TECHNICAL BUG POLICY
+
+1. Hardware Warranty: All keyboards, mice, monitors, headphones, and docking stations include a 1-year limited manufacturer warranty covering hardware defects.
+2. Software & Firmware Bugs: Reports of app crashes, dashboard freezes, or Bluetooth firmware disconnects are logged directly to our Engineering team.
+3. Engineering Triage SLA: Software bug reports receive an initial engineering review within 24 to 48 hours.
+4. Required Diagnostic Info: When replying to a bug report, do not look up unrelated shipping orders; instead ask the customer for their operating system, browser/app version, and a screenshot or error code if not already provided.
