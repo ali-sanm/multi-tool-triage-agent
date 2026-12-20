@@ -12,6 +12,8 @@ import argparse
 import json
 import os
 import sys
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -52,6 +54,10 @@ CATEGORY_KEYWORDS: dict[str, list[str]] = {
         "refund",
         "credit card",
         "unauthorized",
+        "discount",
+        "discounts",
+        "pricing",
+        "bulk",
     ],
     "shipping": [
         "shipping",
@@ -273,7 +279,7 @@ TRIAGE_SYSTEM_PROMPT = """You are TicketPilot, an AI support ticket triage agent
 Your job is to read each incoming support ticket, gather all needed context using your tools (including company policy docs), and then produce a clear category, policy sources, and short draft reply.
 
 Follow these rules strictly:
-1. Always call `classify_ticket_category` first using the ticket's subject and body.
+1. Always call `classify_ticket_category` first (and you may call `search_policy_docs` in the same round when a policy rule is needed).
 2. Gather context before replying:
    - If an `order_id` is provided or mentioned AND the ticket is about an order, shipping, or refund, call `lookup_order_status`.
    - If the customer asks about their orders or a billing charge without an `order_id`, call `lookup_customer` with their email, then call `lookup_order_status` for their orders.
@@ -281,12 +287,16 @@ Follow these rules strictly:
    - Always check BOTH `lookup_order_status` and `check_refund_eligibility` before replying about a refund.
    - Always call `search_policy_docs` before drafting any reply that mentions a refund, shipping deadline, warranty, discount, escalation SLA, or any company policy rule.
 3. Escalate when uncertain or high-risk:
-   - Call `escalate_to_human` if the ticket involves unauthorized charges, legal threats, or conflicting/ambiguous information you cannot verify.
+   - Always call `search_policy_docs` for escalation rules/SLA before calling `escalate_to_human`.
+   - Call `escalate_to_human` if the ticket involves unauthorized charges, legal threats, duplicate charges exceeding $100, or conflicting/ambiguous information you cannot verify.
+   - Do NOT escalate routine duplicate-charge or invoice requests unless the charge exceeds $100 or is unauthorized; instead cite the 3 to 5 business day refund rule.
+   - If the ticket is too vague, ambiguous, or contradictory to classify or answer reliably, set Confidence to `low` and call `escalate_to_human`.
 4. Ground every policy claim in retrieved chunks:
    - Never guess order statuses, refund rules, or company policies.
    - If `search_policy_docs` does not contain a rule answering the user's policy question (for example, a policy that doesn't exist in our docs), state honestly that you cannot confirm that policy rather than inventing a rule.
 5. Once you have finished calling tools, respond in this exact format:
 Category: <billing|shipping|bug|other>
+Confidence: <high|medium|low>
 Escalated: <Yes|No>
 Policy Sources: <comma-separated chunk_id values used from search_policy_docs, or None>
 Draft Reply: <short, polite, tool-grounded reply citing the real policy rule when applicable>
@@ -310,8 +320,9 @@ def format_ticket_prompt(ticket: dict[str, Any]) -> str:
 
 
 def parse_agent_output(raw_text: str) -> dict[str, str]:
-    """Extract Category, Escalated, Policy Sources, and Draft Reply from final text."""
+    """Extract Category, Confidence, Escalated, Policy Sources, and Draft Reply."""
     category = "unknown"
+    confidence = "medium"
     escalated = "No"
     policy_sources = "None"
     reply_lines: list[str] = []
@@ -321,6 +332,9 @@ def parse_agent_output(raw_text: str) -> dict[str, str]:
         stripped = line.strip()
         if stripped.lower().startswith("category:"):
             category = stripped.split(":", 1)[1].strip().lower()
+            in_reply = False
+        elif stripped.lower().startswith("confidence:"):
+            confidence = stripped.split(":", 1)[1].strip().lower()
             in_reply = False
         elif stripped.lower().startswith("escalated:"):
             escalated = stripped.split(":", 1)[1].strip()
@@ -339,10 +353,70 @@ def parse_agent_output(raw_text: str) -> dict[str, str]:
     draft_reply = "\n".join(reply_lines).strip() if reply_lines else raw_text.strip()
     return {
         "category": category,
+        "confidence": confidence,
         "escalated": escalated,
         "policy_sources": policy_sources,
         "draft_reply": draft_reply,
     }
+
+
+POLICY_TRIGGER_KEYWORDS = (
+    "refund",
+    "return",
+    "shipping",
+    "delivery",
+    "policy",
+    "warranty",
+    "discount",
+    "charge",
+    "invoice",
+    "billing",
+)
+
+REQUEST_LOG_PATH = Path("triage_requests.log")
+
+
+def log_triage_request(record: dict[str, Any], log_path: Path = REQUEST_LOG_PATH) -> None:
+    """Append a structured JSON-line request log entry for later review."""
+    entry = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "ticket_id": record["ticket_id"],
+        "category": record["category"],
+        "confidence": record.get("confidence", "medium"),
+        "tools_called": record["tools_called"],
+        "escalated": record["escalated"],
+        "guardrail_triggered": record.get("guardrail_triggered", False),
+        "policy_sources": record.get("policy_sources", "None"),
+        "latency_ms": record.get("latency_ms", 0.0),
+    }
+    with log_path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(entry) + "\n")
+
+
+def _apply_guardrails(
+    ticket: dict[str, Any],
+    parsed: dict[str, str],
+    tools_called: list[str],
+    escalated_by_tool: bool,
+) -> tuple[bool, str | None]:
+    """Enforce safe failure guardrails when confidence is low or tools are skipped."""
+    combined_text = f"{ticket['subject']} {ticket['body']}".lower()
+    is_policy_ticket = any(kw in combined_text for kw in POLICY_TRIGGER_KEYWORDS)
+
+    reason: str | None = None
+    if parsed["confidence"] == "low":
+        reason = "Guardrail triggered: agent reported low confidence."
+    elif len(tools_called) == 0:
+        reason = "Guardrail triggered: agent called zero tools before replying."
+    elif is_policy_ticket and "search_policy_docs" not in tools_called:
+        reason = "Guardrail triggered: policy-related ticket skipped search_policy_docs."
+
+    if reason and not escalated_by_tool:
+        escalate_to_human(reason)
+        tools_called.append("escalate_to_human")
+        return True, reason
+
+    return False, None
 
 
 def triage_ticket(
@@ -374,6 +448,7 @@ def triage_ticket(
     tools_called: list[str] = []
     retrieved_chunks: list[str] = []
     escalated_by_tool = False
+    start_time = time.perf_counter()
 
     for round_num in range(1, max_rounds + 1):
         response = generate_with_retry(client, contents, config)
@@ -385,26 +460,42 @@ def triage_ticket(
         if not response.function_calls:
             final_text = response.text or ""
             parsed = parse_agent_output(final_text)
-            if escalated_by_tool:
+            guardrail_triggered, guardrail_reason = _apply_guardrails(
+                ticket, parsed, tools_called, escalated_by_tool
+            )
+            if escalated_by_tool or guardrail_triggered:
                 parsed["escalated"] = "Yes"
+            if guardrail_triggered:
+                print(f"[GUARDRAIL] {guardrail_reason}")
+                parsed["draft_reply"] = (
+                    "I am not fully confident I can answer this safely without human "
+                    "review, so I have escalated your ticket to our Tier-2 support team."
+                )
 
-            print(f"\n[Final Output | Round {round_num}]")
+            latency_ms = round((time.perf_counter() - start_time) * 1000, 1)
+            print(f"\n[Final Output | Round {round_num} | {latency_ms}ms]")
             print(f"Category:       {parsed['category']}")
+            print(f"Confidence:     {parsed['confidence']}")
             print(f"Tools Used:     {tools_called}")
             print(f"Escalated:      {parsed['escalated']}")
             print(f"Policy Sources: {parsed['policy_sources']}")
             print(f"Draft Reply:    {parsed['draft_reply']}")
 
-            return {
+            record = {
                 "ticket_id": ticket_id,
                 "category": parsed["category"],
+                "confidence": parsed["confidence"],
                 "tools_called": tools_called,
                 "retrieved_chunks": retrieved_chunks,
                 "policy_sources": parsed["policy_sources"],
                 "escalated": parsed["escalated"] == "Yes",
+                "guardrail_triggered": guardrail_triggered,
                 "draft_reply": parsed["draft_reply"],
                 "hit_safety_cap": False,
+                "latency_ms": latency_ms,
             }
+            log_triage_request(record)
+            return record
 
         # Execute every requested tool call in this round
         tool_response_parts: list[types.Part] = []

@@ -127,3 +127,39 @@ Run the `top_k=1` vs `top_k=3` sensitivity test (Stretch Goal):
 ```powershell
 .\.venv\Scripts\python.exe triage_agent.py --compare-topk
 ```
+
+---
+
+## Week 4: FastAPI Service, Evaluation Harness & Guardrails (`api.py`, `evaluate.py`)
+
+Week 4 wraps the triage agent in a production-style HTTP API, adds safety guardrails and request logging, and evaluates accuracy against a ground-truth dataset.
+
+### FastAPI Endpoints (`api.py`)
+- `GET /health` — Readiness check.
+- `POST /triage` — Accepts a ticket JSON (`subject`, `body`, optional `ticket_id`, `customer_email`, `order_id`), validates non-empty `subject`/`body` (HTTP `422` on blank input), enforces a sliding-window per-IP rate limit (HTTP `429`), wraps the agent in `try/except` for safe error responses (HTTP `502` on upstream failure), and returns `category`, `confidence`, `tools_called`, `escalated`, `policy_sources`, `draft_reply`, and `latency_ms`.
+- `POST /triage/batch` *(Stretch Goal)* — Triages a list of tickets and returns results with `total_latency_ms` and `per_ticket_ms`.
+
+### Guardrails & Request Logging
+- **Low-Confidence / Ungrounded Guardrail:** Automatically triggers `escalate_to_human` if the agent reports `Confidence: low`, calls zero tools, or skips `search_policy_docs` on a policy-related ticket.
+- **Request Logging:** Appends a JSON-line entry (`timestamp`, `ticket_id`, `category`, `confidence`, `tools_called`, `escalated`, `guardrail_triggered`, `policy_sources`, `latency_ms`) to `triage_requests.log` for every triaged ticket.
+
+### Running the API
+Start the local server:
+```powershell
+.\.venv\Scripts\uvicorn.exe api:app --reload
+```
+Then open http://127.0.0.1:8000/docs for interactive Swagger UI, or test with PowerShell:
+```powershell
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/triage -ContentType "application/json" -Body '{"subject":"Where is my keyboard?","body":"Order A123 status please","customer_email":"alice@example.com","order_id":"A123"}'
+```
+
+### Running the Evaluation Suite (`evaluate.py`)
+Runs 10 ground-truth tickets from `eval_tickets.json` plus an empty-input validation check through `POST /triage`:
+```powershell
+.\.venv\Scripts\python.exe evaluate.py
+```
+
+### Known Limitations
+- **Mock Order & Customer Databases:** `ORDERS_DB` and `CUSTOMERS_DB` are in-memory dictionaries rather than a live database.
+- **Keyword-Based Classifier:** `classify_ticket_category` uses keyword rules, which can be fooled by sarcasm or multi-topic tickets if keywords are missing.
+- **Free-Tier LLM Rate Limits:** Rapid batch runs can hit Gemini free-tier RPM limits (`429`), handled via fallback/retry logic that adds latency.

@@ -9,5 +9,6 @@ __pycache__/
 *$py.class
 .pytest_cache/
 
-# Local RAG embedding cache
+# Local RAG embedding cache & request logs
 policy_embeddings_cache.json
+triage_requests.log

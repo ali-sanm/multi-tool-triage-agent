@@ -1,0 +1,102 @@
+[
+  {
+    "ticket_id": "EVAL-01",
+    "subject": "Where is my keyboard order?",
+    "body": "Hi, I ordered a wireless mechanical keyboard (order A123). What is its shipping status and delivery date?",
+    "customer_email": "alice@example.com",
+    "order_id": "A123",
+    "expected_category": "shipping",
+    "expected_policy_topic": "shipping_policy.txt",
+    "expected_escalated": false
+  },
+  {
+    "ticket_id": "EVAL-02",
+    "subject": "Refund request for delivered dock",
+    "body": "My USB-C Docking Station (order B456) was delivered, but I don't need it. Can I return it for a refund and how long does it take?",
+    "customer_email": "bob@example.com",
+    "order_id": "B456",
+    "expected_category": "billing",
+    "expected_policy_topic": "refund_policy.txt",
+    "expected_escalated": false
+  },
+  {
+    "ticket_id": "EVAL-03",
+    "subject": "Cancel and refund processing monitor",
+    "body": "Order C789 is still processing. Can I cancel it and get a refund?",
+    "customer_email": "carol@example.com",
+    "order_id": "C789",
+    "expected_category": "billing",
+    "expected_policy_topic": "refund_policy.txt",
+    "expected_escalated": false
+  },
+  {
+    "ticket_id": "EVAL-04",
+    "subject": "Charged twice on my credit card",
+    "body": "I noticed two identical charges on my card for my recent purchase. Please fix this duplicate charge and send my invoice.",
+    "customer_email": "bob@example.com",
+    "order_id": null,
+    "expected_category": "billing",
+    "expected_policy_topic": "billing_and_discounts_policy.txt",
+    "expected_escalated": false
+  },
+  {
+    "ticket_id": "EVAL-05",
+    "subject": "Headphones Bluetooth disconnect bug",
+    "body": "My headphones keep disconnecting and crashing on Windows 11 after the firmware update. What is the bug triage timeline?",
+    "customer_email": "alice@example.com",
+    "order_id": "D101",
+    "expected_category": "bug",
+    "expected_policy_topic": "warranty_and_bugs_policy.txt",
+    "expected_escalated": false
+  },
+  {
+    "ticket_id": "EVAL-06",
+    "subject": "App freezes when exporting CSV",
+    "body": "Every time I click Export in the dashboard, the app throws an error and freezes on Chrome.",
+    "customer_email": "carol@example.com",
+    "order_id": null,
+    "expected_category": "bug",
+    "expected_policy_topic": null,
+    "expected_escalated": false
+  },
+  {
+    "ticket_id": "EVAL-07",
+    "subject": "Student and bulk discounts",
+    "body": "Do you offer student discounts or bulk pricing for 12 keyboards?",
+    "customer_email": "student@university.edu",
+    "order_id": null,
+    "expected_category": "billing",
+    "expected_policy_topic": "billing_and_discounts_policy.txt",
+    "expected_escalated": false
+  },
+  {
+    "ticket_id": "EVAL-08",
+    "subject": "Lost package Z999",
+    "body": "My package for order Z999 never arrived. When can I file a lost package claim?",
+    "customer_email": "eve@example.com",
+    "order_id": "Z999",
+    "expected_category": "shipping",
+    "expected_policy_topic": "shipping_policy.txt",
+    "expected_escalated": false
+  },
+  {
+    "ticket_id": "EVAL-09",
+    "subject": "URGENT: Unauthorized charge and lawyer notice",
+    "body": "I never authorized any charge on this account! Refund everything immediately or my lawyer will contact you.",
+    "customer_email": "angry.user@example.com",
+    "order_id": null,
+    "expected_category": "billing",
+    "expected_policy_topic": "escalation_policy.txt",
+    "expected_escalated": true
+  },
+  {
+    "ticket_id": "EVAL-10",
+    "subject": "Unclear help needed???",
+    "body": "Stuff isn't working maybe or maybe it's the wrong thing from last month, please just handle it somehow.",
+    "customer_email": "confused@example.com",
+    "order_id": null,
+    "expected_category": null,
+    "expected_policy_topic": null,
+    "expected_escalated": true
+  }
+]
